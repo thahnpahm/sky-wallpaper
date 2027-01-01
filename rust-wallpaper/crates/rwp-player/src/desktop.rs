@@ -102,6 +102,41 @@ pub fn all_monitors() -> Vec<Monitor> {
     list
 }
 
+/// Danh sách hình chữ nhật màn hình đang dùng (`all = true`: mọi màn hình; `false`: màn hình chính).
+pub fn monitor_rects(all: bool) -> Vec<RECT> {
+    if all {
+        all_monitors().into_iter().map(|m| m.rect).collect()
+    } else {
+        vec![primary_rect()]
+    }
+}
+
+/// Kiểm tra các cửa sổ nền vẫn còn hợp lệ và đang gắn đúng vào `target` cũ.
+pub fn windows_still_attached(windows: &[HWND], target: Option<Target>) -> bool {
+    let Some(t) = target else {
+        return false;
+    };
+    if windows.is_empty() {
+        return false;
+    }
+    unsafe {
+        if !IsWindow(Some(t.parent)).as_bool() {
+            return false;
+        }
+        if t.layout == Layout::ProgmanChild {
+            if FindWindowW(w!("Progman"), None).ok() != Some(t.parent) {
+                return false;
+            }
+            if FindWindowExW(Some(t.parent), None, w!("SHELLDLL_DefView"), None).ok() != t.defview {
+                return false;
+            }
+        }
+        windows
+            .iter()
+            .all(|&hwnd| IsWindow(Some(hwnd)).as_bool() && GetParent(hwnd).ok() == Some(t.parent))
+    }
+}
+
 /// Tần số quét hiện tại của màn hình chính (Hz), 0 nếu không đọc được.
 pub fn display_hz() -> u32 {
     use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
@@ -131,6 +166,19 @@ unsafe extern "system" fn enum_find_defview_holder(hwnd: HWND, lparam: LPARAM) -
 pub fn find_target() -> Result<Target, String> {
     unsafe {
         let progman = FindWindowW(w!("Progman"), None).map_err(|_| "Không tìm thấy cửa sổ Progman (Explorer chưa chạy?)".to_string())?;
+
+        // Win11 24H2+: nếu cả DefView lẫn WorkerW đã nằm dưới Progman thì không cần gửi lại 0x052C
+        // (gửi thừa dễ khiến Explorer tạo thêm WorkerW và gây nháy desktop).
+        if let (Ok(dv), Ok(workerw_child)) = (
+            FindWindowExW(Some(progman), None, w!("SHELLDLL_DefView"), None),
+            FindWindowExW(Some(progman), None, w!("WorkerW"), None),
+        ) {
+            log(&format!(
+                "Desktop: kiểu Progman-con (đã có sẵn). Progman={:?} DefView={:?} WorkerW(con)={:?}",
+                progman.0, dv.0, workerw_child.0
+            ));
+            return Ok(Target { parent: progman, defview: Some(dv), layout: Layout::ProgmanChild });
+        }
 
         // Yêu cầu Explorer tạo WorkerW (hai biến thể tham số để tương thích nhiều bản Windows).
         let mut result = 0usize;

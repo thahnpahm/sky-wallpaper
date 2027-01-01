@@ -15,7 +15,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::ProcessStatus::{EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Memory::{GetProcessHeap, HeapCompact, SetProcessWorkingSetSizeEx, SETPROCESSWORKINGSETSIZEEX_FLAGS};
 use windows::Win32::System::Threading::{
@@ -33,6 +33,46 @@ const HK_NEXT: i32 = 0x5257;
 const HK_PREV: i32 = 0x5258;
 
 pub static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+fn retry_delay_ms(failures: u32) -> Option<i64> {
+    match failures {
+        1 => Some(250),
+        2 => Some(500),
+        3 => Some(1000),
+        4..=9 => Some(3000),
+        _ => None,
+    }
+}
+
+/// Gộp các sự kiện hệ thống trùng nhau trong cùng một nhịp xử lý để tránh tháo/dựng lại GPU liên tiếp.
+fn coalesce_events(events: Vec<Event>) -> Vec<Event> {
+    let mut out = Vec::with_capacity(events.len());
+    let (mut saw_taskbar, mut saw_display, mut saw_recheck) = (false, false, false);
+    for e in events {
+        match e {
+            Event::TaskbarCreated => {
+                if !saw_taskbar {
+                    saw_taskbar = true;
+                    out.push(e);
+                }
+            }
+            Event::DisplayChanged => {
+                if !saw_display {
+                    saw_display = true;
+                    out.push(e);
+                }
+            }
+            Event::Recheck => {
+                if !saw_recheck {
+                    saw_recheck = true;
+                    out.push(e);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
 
 /// Sự kiện từ WndProc, được xử lý NGOÀI WndProc (tránh gọi lồng nhau).
 pub enum Event {
@@ -207,6 +247,8 @@ pub struct App {
     vgfx: Option<VideoGfx>,
     info: Option<Info>,
     windows: Vec<HWND>,
+    attached_target: Option<Target>,
+    attached_rects: Vec<RECT>,
     gfx: Option<Gfx>,
     state: PlayerState,
     manual_pause: bool,
@@ -270,6 +312,8 @@ impl App {
             vgfx: None,
             info: None,
             windows: Vec::new(),
+            attached_target: None,
+            attached_rects: Vec::new(),
             gfx: None,
             state: PlayerState::Idle,
             manual_pause: false,
@@ -358,8 +402,12 @@ impl App {
                         self.stop_surface();
                         self.state = PlayerState::Idle;
                         // Lỗi kéo dài (driver/GPU): thôi thử, chờ người dùng áp dụng lại hoặc màn hình đổi.
+                        // Lúc mới đăng nhập Explorer có thể chưa sẵn sàng: thử nhanh trước (250ms -> 500ms -> 1s -> 3s).
                         self.failures += 1;
-                        self.retry_at = if self.failures >= 10 { i64::MAX } else { now + ms_to_qpc(3000) };
+                        self.retry_at = match retry_delay_ms(self.failures) {
+                            Some(delay) => now + ms_to_qpc(delay),
+                            None => i64::MAX,
+                        };
                         if self.failures == 10 {
                             log("Dừng thử lại sau 10 lần không phát được");
                         }
@@ -440,6 +488,8 @@ impl App {
         self.video = None; // v2: đóng file + bộ đệm đọc + trạng thái giải mã
         self.last_frame = None;
         self.first_loop_trimmed = false;
+        self.attached_target = None;
+        self.attached_rects.clear();
         if let Some(m) = self.metrics.as_mut() {
             m.forget_position();
         }
@@ -460,40 +510,37 @@ impl App {
         self.vgfx = None;
         self.video = None; // trạng thái giải mã gắn với decoder cũ nên phải bỏ; nạp lại khi bắt đầu phát
         self.first_loop_trimmed = false;
+        self.attached_target = None;
+        self.attached_rects.clear();
     }
 
     fn ensure_windows(&mut self, all: bool) -> Result<(Vec<(HWND, u32, u32)>, desktop::Layout), String> {
-        let monitors = if all {
-            desktop::all_monitors()
-        } else {
-            vec![desktop::Monitor {
-                rect: desktop::primary_rect(),
-                is_primary: true,
-            }]
-        };
+        let rects = desktop::monitor_rects(all);
         // Giữ lại các cửa sổ còn hợp lệ; hủy cửa sổ thừa khi rút màn hình hoặc tắt đồng bộ.
         self.windows.retain(|h| unsafe { IsWindow(Some(*h)).as_bool() });
-        while self.windows.len() > monitors.len() {
+        while self.windows.len() > rects.len() {
             if let Some(h) = self.windows.pop() {
                 unsafe {
                     let _ = DestroyWindow(h);
                 }
             }
         }
-        while self.windows.len() < monitors.len() {
-            let m = monitors[self.windows.len()];
-            let (w, h) = (m.rect.right - m.rect.left, m.rect.bottom - m.rect.top);
+        while self.windows.len() < rects.len() {
+            let r = rects[self.windows.len()];
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
             let hwnd = desktop::create_window(w, h)?;
             self.windows.push(hwnd);
         }
         let target: Target = desktop::find_target()?;
-        let mut out = Vec::with_capacity(monitors.len());
-        for (&hwnd, m) in self.windows.iter().zip(monitors.iter()) {
-            desktop::attach(hwnd, &target, m.rect)?;
-            let w = (m.rect.right - m.rect.left).max(1) as u32;
-            let h = (m.rect.bottom - m.rect.top).max(1) as u32;
+        let mut out = Vec::with_capacity(rects.len());
+        for (&hwnd, &r) in self.windows.iter().zip(rects.iter()) {
+            desktop::attach(hwnd, &target, r)?;
+            let w = (r.right - r.left).max(1) as u32;
+            let h = (r.bottom - r.top).max(1) as u32;
             out.push((hwnd, w, h));
         }
+        self.attached_target = Some(target);
+        self.attached_rects = rects;
         Ok((out, target.layout))
     }
 
@@ -756,11 +803,11 @@ impl App {
 
     pub fn process_events(&mut self) {
         if HAS_EVENTS.swap(false, Ordering::AcqRel) {
-            let events = match EVENTS.lock() {
+            let raw_events = match EVENTS.lock() {
                 Ok(mut v) => std::mem::take(&mut *v),
                 Err(_) => Vec::new(),
             };
-            for e in events {
+            for e in coalesce_events(raw_events) {
                 match e {
                     Event::TrayDoubleClick => launch_studio(),
                     Event::TrayMenu(pt) => {
@@ -776,12 +823,16 @@ impl App {
                         }
                     }
                     Event::TaskbarCreated => {
-                        log("Explorer khởi động lại: gắn lại tray và cửa sổ nền");
                         tray::add(self.main_hwnd, self.icon);
-                        self.destroy_window();
-                        self.failures = 0;
-                        self.retry_at = 0;
-                        self.sync_state();
+                        if self.has_surface() && desktop::windows_still_attached(&self.windows, self.attached_target) {
+                            log("TaskbarCreated: cửa sổ nền vẫn gắn hợp lệ, chỉ gắn lại tray");
+                        } else {
+                            log("Explorer khởi động lại: gắn lại tray và cửa sổ nền");
+                            self.destroy_window();
+                            self.failures = 0;
+                            self.retry_at = 0;
+                            self.sync_state();
+                        }
                     }
                     Event::Hotkey(id) => {
                         let dir = match id {
@@ -800,13 +851,23 @@ impl App {
                     }
                     Event::Recheck => self.sync_state(),
                     Event::DisplayChanged => {
-                        log("Độ phân giải/màn hình thay đổi: khởi tạo lại bề mặt");
-                        if self.has_surface() {
-                            self.drop_gfx();
-                            self.state = PlayerState::Idle;
+                        let rects = desktop::monitor_rects(self.settings.sync_all_monitors);
+                        if self.has_surface()
+                            && rects == self.attached_rects
+                            && desktop::windows_still_attached(&self.windows, self.attached_target)
+                        {
+                            log("WM_DISPLAYCHANGE: bố cục màn hình không đổi, giữ nguyên bề mặt");
+                        } else {
+                            log("Độ phân giải/màn hình thay đổi: khởi tạo lại bề mặt");
+                            if self.has_surface() {
+                                self.drop_gfx();
+                                self.state = PlayerState::Idle;
+                            }
                             self.failures = 0;
                             self.retry_at = 0;
-                            self.sync_state();
+                            if self.wallpaper.is_some() {
+                                self.sync_state();
+                            }
                         }
                     }
                 }
@@ -834,6 +895,8 @@ impl App {
                 let _ = DestroyWindow(w);
             }
         }
+        self.attached_target = None;
+        self.attached_rects.clear();
         self.state = PlayerState::Idle;
     }
 
@@ -1041,6 +1104,47 @@ pub fn launch_studio() {
     let studio = exe.with_file_name("rwp-studio.exe");
     if let Err(e) = std::process::Command::new(&studio).spawn() {
         log(&format!("Không mở được {}: {e}", studio.display()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_delay_backs_off_then_stops() {
+        assert_eq!(retry_delay_ms(1), Some(250));
+        assert_eq!(retry_delay_ms(2), Some(500));
+        assert_eq!(retry_delay_ms(3), Some(1000));
+        assert_eq!(retry_delay_ms(4), Some(3000));
+        assert_eq!(retry_delay_ms(9), Some(3000));
+        assert_eq!(retry_delay_ms(10), None);
+        assert_eq!(retry_delay_ms(0), None);
+    }
+
+    #[test]
+    fn coalesce_events_dedups_system_bursts_and_keeps_hotkeys() {
+        let events = vec![
+            Event::TaskbarCreated,
+            Event::TaskbarCreated,
+            Event::Hotkey(HK_NEXT),
+            Event::DisplayChanged,
+            Event::TaskbarCreated,
+            Event::Recheck,
+            Event::Recheck,
+            Event::DisplayChanged,
+            Event::TaskbarCreated,
+            Event::Recheck,
+            Event::TaskbarCreated,
+            Event::Hotkey(HK_PREV),
+        ];
+        let got = coalesce_events(events);
+        assert_eq!(got.len(), 5);
+        assert!(matches!(got[0], Event::TaskbarCreated));
+        assert!(matches!(got[1], Event::Hotkey(HK_NEXT)));
+        assert!(matches!(got[2], Event::DisplayChanged));
+        assert!(matches!(got[3], Event::Recheck));
+        assert!(matches!(got[4], Event::Hotkey(HK_PREV)));
     }
 }
 
