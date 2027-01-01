@@ -50,6 +50,7 @@ $out  = "$HOME\.cache\sky-wallpaper-target\SkyWallpaper-<ver>-setup.exe"
 - **Xóa hình nền đang chạy sau khi đổi bằng phím tắt & giữ `.jpg` khi xóa lỗi** (`rwp-studio/src/worker.rs`, `app.rs`): `worker::delete_one` đọc `AppSettings::load()` và trạng thái trực tiếp từ daemon (`get_status().wallpaper`), so sánh đường dẫn bằng `same_path` (bỏ tiền tố `\\?\` và không phân biệt hoa/thường trên Windows), chỉ xóa `.jpg` sau khi `remove_with_retry(path)` thành công.
 - **An toàn Media Foundation frame-rate** (`rwp-compiler/src/mf_h264.rs`): `resolve_frame_rate()` fallback về `30/1` khi `MF_MT_FRAME_RATE` thiếu hoặc không hợp lệ (`0/0`, `0/1`, `< 1 fps`), kiểm tra `MF_SOURCE_READERF_ERROR` trong vòng lặp `ReadSample`, và clamp `(ts - base).max(0)`.
 - **Tự cập nhật từ fork** (`rwp-studio/src/online.rs`, `online_linux.rs`): hằng `LATEST` (và URL mở release trên Linux) trỏ về `thahnpahm/sky-wallpaper`. Giữ nguyên `SAMPLES` và `fetch_downloads` ở `HordSky/sky-wallpaper` để vẫn tải được kho video mẫu cộng đồng.
+- **Tự động cập nhật ngầm (`--auto-update` / `/BG`)** (`rwp-studio/src/main.rs`, `online.rs`, `sys.rs`, `installer/sky-wallpaper.nsi`): `rwp-studio.exe --auto-update` kiểm tra bản mới từ fork mà không tăng RAM cho `rwp-player`; bỏ qua nếu tắt `check_updates`, Studio đang mở (`studio_running`) hoặc đang có app/game fullscreen; xác minh SHA-256, dọn file `.exe` cũ trong `update/` rồi chạy bộ cài `/S /BG` (cờ `/BG` chỉ mở lại `rwp-player.exe`, không bật cửa sổ Studio).
 
 ## Quy tắc
 

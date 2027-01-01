@@ -182,6 +182,43 @@ pub fn install_update() -> Result<(), String> {
     Ok(())
 }
 
+fn cleanup_old_updates(dir: &Path, keep: &Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p != keep && p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+}
+
+/// Kiểm tra và tự động cài ngầm bản mới nhất từ fork (không bật cửa sổ Studio khi cài xong).
+/// Trả về `Ok(Some(ver))` khi đã khởi chạy trình cài đặt mới, `Ok(None)` khi đang là bản mới nhất.
+pub fn auto_update_silent() -> Result<Option<String>, String> {
+    let rel: Release = json(LATEST, None)?;
+    let ver = rel.tag_name.trim_start_matches('v').to_string();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs();
+    let found = newer(&ver).then_some(ver.clone());
+    let file = paths::data_dir().join("update.json");
+    if let Ok(bytes) = serde_json::to_vec(&UpdateState { checked_at: now, found: found.clone() }) {
+        let _ = std::fs::create_dir_all(paths::data_dir());
+        let _ = std::fs::write(&file, bytes);
+    }
+    if found.is_none() {
+        return Ok(None);
+    }
+    let name = format!("SkyWallpaper-{ver}-setup.exe");
+    let asset = rel.assets.iter().find(|a| a.name == name).ok_or("Bản phát hành không có bộ cài")?;
+    let sha = asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).ok_or("Bản phát hành không có SHA-256")?;
+    let dir = paths::data_dir().join("update");
+    let target = dir.join(&name);
+    let exe = download(&asset.browser_download_url, sha, target)?;
+    cleanup_old_updates(&dir, &exe);
+    std::process::Command::new(exe).args(["/S", "/BG"]).spawn().map_err(|e| e.to_string())?;
+    Ok(Some(ver))
+}
+
 // ------------------------------------------------------------ đăng nhập GitHub
 
 fn user_file() -> PathBuf {
@@ -723,4 +760,19 @@ pub fn set_name(name: &str) -> Result<String, String> {
 
 pub fn image_bytes(url: &str) -> Option<Vec<u8>> {
     http(url, None).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_ver_handles_fork_versions_and_rejects_invalid() {
+        assert_eq!(parse_ver("v1.2.702"), Some((1, 2, 702)));
+        assert_eq!(parse_ver("1.2.701"), Some((1, 2, 701)));
+        assert!(parse_ver("1.2.702") > parse_ver("1.2.701"));
+        assert!(parse_ver("1.2.801") > parse_ver("1.2.702"));
+        assert_eq!(parse_ver("1.2"), None);
+        assert_eq!(parse_ver("v1.2.7-fix1"), None);
+    }
 }

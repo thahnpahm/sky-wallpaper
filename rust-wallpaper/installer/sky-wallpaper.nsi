@@ -1,4 +1,4 @@
-﻿; Trình cài đặt Sky Wallpaper 1.2.701 (cài theo người dùng, không cần quyền admin).
+﻿; Trình cài đặt Sky Wallpaper 1.2.702 (cài theo người dùng, không cần quyền admin).
 ; Dựng: makensis -DBIN=<thư mục chứa rwp-*.exe> -DICON=<sky.ico> -DOUT=<tệp setup.exe> sky-wallpaper.nsi
 Unicode true
 SetCompressor /SOLID lzma
@@ -6,7 +6,7 @@ RequestExecutionLevel user
 ManifestDPIAware true
 
 !define APP "Sky Wallpaper"
-!define VER "1.2.701"
+!define VER "1.2.702"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SkyWallpaper"
 !define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define RUNVAL "RustWallpaperPlayer"   ; trùng RUN_VALUE trong rwp-studio/src/sys.rs
@@ -16,7 +16,7 @@ OutFile "${OUT}"
 InstallDir "$LOCALAPPDATA\Programs\Sky Wallpaper"
 InstallDirRegKey HKCU "Software\SkyWallpaper" "InstallDir"
 
-VIProductVersion "1.2.701.0"
+VIProductVersion "1.2.702.0"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "FileVersion" "${VER}"
 VIAddVersionKey "ProductVersion" "${VER}"
@@ -24,6 +24,7 @@ VIAddVersionKey "FileDescription" "${APP} setup"
 VIAddVersionKey "LegalCopyright" "MIT"
 
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
 !define MUI_ABORTWARNING
@@ -111,10 +112,18 @@ Function un.onInit
   !insertmacro MUI_UNGETLANGUAGE
 FunctionEnd
 
-; Cập nhật từ trong app chạy /S: cài xong thì mở lại Studio.
+; Cập nhật từ trong app chạy /S: mặc định mở lại Studio; nếu kèm /BG (tự cập nhật ngầm) thì chỉ mở lại player.
 Function .onInstSuccess
-  IfSilent 0 +2
+  IfSilent 0 done
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/BG" $1
+  IfErrors open_studio
+  Exec '"$INSTDIR\rwp-player.exe"'
+  Goto done
+  open_studio:
   Exec '"$INSTDIR\rwp-studio.exe"'
+  done:
 FunctionEnd
 
 Function LaunchApp

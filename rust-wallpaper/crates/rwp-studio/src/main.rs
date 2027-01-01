@@ -9,7 +9,35 @@ mod online;
 mod sys;
 mod worker;
 
+fn run_auto_update() {
+    if !rwp_common::AppSettings::load().check_updates {
+        return;
+    }
+    if sys::studio_running() {
+        return;
+    }
+    if matches!(
+        worker::get_status(),
+        Ok(s) if s.state == rwp_common::PlayerState::HardPause(rwp_common::PauseReason::Fullscreen)
+    ) {
+        return;
+    }
+    match online::auto_update_silent() {
+        Ok(Some(v)) => {
+            sys::log_studio(&format!("auto-update: đã tải và khởi chạy cài ngầm v{v}"));
+        }
+        Ok(None) => {}
+        Err(e) => {
+            sys::log_studio(&format!("auto-update lỗi: {e}"));
+        }
+    }
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "--auto-update") {
+        run_auto_update();
+        return;
+    }
     if !sys::acquire_single_instance() {
         return;
     }

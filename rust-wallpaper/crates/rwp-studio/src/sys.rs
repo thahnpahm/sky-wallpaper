@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Storage::StorageFile;
 use windows::System::UserProfile::LockScreen;
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
     KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
@@ -25,6 +25,18 @@ const RUN_VALUE: PCWSTR = w!("RustWallpaperPlayer");
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// Kiểm tra có cửa sổ Studio đang chạy không mà không hiện hay đẩy nó lên trước.
+pub fn studio_running() -> bool {
+    unsafe {
+        let Ok(h) = CreateMutexW(None, false, w!("Local\\RustWallpaperStudio_SingleInstance")) else {
+            return false;
+        };
+        let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+        let _ = CloseHandle(h);
+        exists
+    }
 }
 
 /// Trả về `false` nếu đã có Studio khác đang chạy (và đưa nó lên trước).

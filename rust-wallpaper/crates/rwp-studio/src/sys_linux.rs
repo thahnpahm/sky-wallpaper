@@ -6,6 +6,10 @@ use std::process::{Command, Stdio};
 
 pub const WINDOW_TITLE: &str = "Sky Wallpaper";
 
+pub fn studio_running() -> bool {
+    false
+}
+
 pub fn acquire_single_instance() -> bool {
     true
 }

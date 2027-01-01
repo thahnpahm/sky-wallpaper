@@ -154,6 +154,10 @@ pub fn install_update() -> Result<(), String> {
     Ok(())
 }
 
+pub fn auto_update_silent() -> Result<Option<String>, String> {
+    Ok(None)
+}
+
 fn user_file() -> PathBuf {
     paths::data_dir().join("github-user.txt")
 }
