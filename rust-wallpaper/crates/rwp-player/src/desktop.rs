@@ -9,6 +9,7 @@
 //!   top-level; `WorkerW` top-level kế tiếp (phía sau) là nơi đặt hình nền.
 
 use crate::util::log;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -19,6 +20,17 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const WALLPAPER_CLASS: PCWSTR = w!("RwpWallpaperWindow");
+
+static LAST_SPLIT_PROGMAN: AtomicUsize = AtomicUsize::new(0);
+
+/// Xóa cache `Progman` đã tách lớp (gọi khi Explorer khởi động lại để phòng Windows tái sử dụng HWND).
+pub fn reset_split_cache() {
+    LAST_SPLIT_PROGMAN.store(0, Ordering::Relaxed);
+}
+
+fn should_skip_split(progman_id: usize, last_split: usize, has_defview: bool, has_workerw: bool) -> bool {
+    progman_id != 0 && progman_id == last_split && has_defview && has_workerw
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
@@ -166,18 +178,21 @@ unsafe extern "system" fn enum_find_defview_holder(hwnd: HWND, lparam: LPARAM) -
 pub fn find_target() -> Result<Target, String> {
     unsafe {
         let progman = FindWindowW(w!("Progman"), None).map_err(|_| "Không tìm thấy cửa sổ Progman (Explorer chưa chạy?)".to_string())?;
+        let progman_id = progman.0 as usize;
+        let last_split = LAST_SPLIT_PROGMAN.load(Ordering::Relaxed);
 
-        // Win11 24H2+: nếu cả DefView lẫn WorkerW đã nằm dưới Progman thì không cần gửi lại 0x052C
-        // (gửi thừa dễ khiến Explorer tạo thêm WorkerW và gây nháy desktop).
-        if let (Ok(dv), Ok(workerw_child)) = (
-            FindWindowExW(Some(progman), None, w!("SHELLDLL_DefView"), None),
-            FindWindowExW(Some(progman), None, w!("WorkerW"), None),
-        ) {
+        // Win11 24H2+: chỉ bỏ qua gửi 0x052C khi chính `Progman` này đã từng được gửi trước đó
+        // và cả DefView lẫn WorkerW vẫn còn (tránh tạo thừa WorkerW và gây nháy desktop).
+        let dv_before = FindWindowExW(Some(progman), None, w!("SHELLDLL_DefView"), None).ok();
+        let ww_before = FindWindowExW(Some(progman), None, w!("WorkerW"), None).ok();
+        if should_skip_split(progman_id, last_split, dv_before.is_some(), ww_before.is_some()) {
             log(&format!(
                 "Desktop: kiểu Progman-con (đã có sẵn). Progman={:?} DefView={:?} WorkerW(con)={:?}",
-                progman.0, dv.0, workerw_child.0
+                progman.0,
+                dv_before.map(|h| h.0),
+                ww_before.map(|h| h.0)
             ));
-            return Ok(Target { parent: progman, defview: Some(dv), layout: Layout::ProgmanChild });
+            return Ok(Target { parent: progman, defview: dv_before, layout: Layout::ProgmanChild });
         }
 
         // Yêu cầu Explorer tạo WorkerW (hai biến thể tham số để tương thích nhiều bản Windows).
@@ -197,6 +212,9 @@ pub fn find_target() -> Result<Target, String> {
         // Kiểu mới: DefView là con của Progman.
         if let Ok(dv) = FindWindowExW(Some(progman), None, w!("SHELLDLL_DefView"), None) {
             let workerw_child = FindWindowExW(Some(progman), None, w!("WorkerW"), None).ok();
+            if workerw_child.is_some() {
+                LAST_SPLIT_PROGMAN.store(progman_id, Ordering::Relaxed);
+            }
             log(&format!(
                 "Desktop: kiểu Progman-con. Progman={:?} DefView={:?} WorkerW(con)={:?}",
                 progman.0, dv.0, workerw_child.map(|h| h.0)
@@ -287,5 +305,25 @@ pub fn attach(hwnd: HWND, target: &Target, rect: RECT) -> Result<(), String> {
         SetWindowPos(hwnd, after, pt.x, pt.y, w, h, SWP_NOACTIVATE | SWP_FRAMECHANGED)
             .map_err(|e| format!("SetWindowPos: {e}"))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_skip_split;
+
+    #[test]
+    fn skip_split_requires_same_previously_split_progman_and_children() {
+        // Progman mới (chưa từng gửi 0x052C) dù đã có sẵn DefView + WorkerW vẫn phải gửi 0x052C.
+        assert!(!should_skip_split(0x20360, 0, true, true));
+        // Explorer khởi động lại -> Progman HWND khác với cache cũ.
+        assert!(!should_skip_split(0x20360, 0x1016e, true, true));
+        // Cùng Progman đã split và cả DefView lẫn WorkerW còn tồn tại -> bỏ qua gửi lại.
+        assert!(should_skip_split(0x20360, 0x20360, true, true));
+        // Cùng Progman nhưng thiếu WorkerW hoặc DefView -> phải gửi lại.
+        assert!(!should_skip_split(0x20360, 0x20360, true, false));
+        assert!(!should_skip_split(0x20360, 0x20360, false, true));
+        // HWND rỗng -> không bao giờ skip.
+        assert!(!should_skip_split(0, 0, true, true));
     }
 }

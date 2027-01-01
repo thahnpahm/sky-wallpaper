@@ -835,6 +835,7 @@ impl App {
                             log("TaskbarCreated: cửa sổ nền vẫn gắn hợp lệ, chỉ gắn lại tray");
                         } else {
                             log("Explorer khởi động lại: gắn lại tray và cửa sổ nền");
+                            desktop::reset_split_cache();
                             self.destroy_window();
                             self.failures = 0;
                             self.retry_at = 0;
