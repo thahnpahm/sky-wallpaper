@@ -460,6 +460,13 @@ impl App {
         self.rearm_at(now);
     }
 
+    /// Hẹn lại lần tick kế tiếp theo cài đặt mới mà không dời mốc playhead.
+    fn reschedule_clock(&mut self) {
+        let now = qpc_now();
+        self.next_deadline = self.next_deadline_after(now);
+        self.rearm_at(now);
+    }
+
     /// FPS hiển thị thực tế (không vượt quá FPS của file).
     fn play_fps(&self) -> u32 {
         let file = self.info.map(|i| i.fps).unwrap_or(1).max(1);
@@ -1014,6 +1021,7 @@ impl App {
                 Err(message) => IpcResponse::Error { message },
             },
             IpcCommand::UpdateSettings { settings } => {
+                let prev_state = self.state;
                 let next = settings.normalized();
                 let sync_changed = self.settings.sync_all_monitors != next.sync_all_monitors;
                 self.settings = next;
@@ -1030,7 +1038,9 @@ impl App {
                 }
                 self.sync_state();
                 set_efficiency_mode(self.state != PlayerState::Playing || self.settings.fps <= 60);
-                self.reset_clock();
+                if self.state == prev_state && !sync_changed {
+                    self.reschedule_clock();
+                }
                 IpcResponse::Ok
             }
             IpcCommand::StopAndUnload => {
