@@ -15,7 +15,7 @@ use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDL
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Đặt biến môi trường SKY_GH_CLIENT_ID trước khi build. Không hiện trên giao diện.
 pub const CLIENT_ID: Option<&str> = option_env!("SKY_GH_CLIENT_ID");
-const LATEST: &str = "https://api.github.com/repos/HordSky/sky-wallpaper/releases/latest";
+const LATEST: &str = "https://api.github.com/repos/thahnpahm/sky-wallpaper/releases/latest";
 const SAMPLES: &str = "https://raw.githubusercontent.com/HordSky/sky-wallpaper/main/samples.json";
 const MAX_BYTES: usize = 500 * 1024 * 1024;
 

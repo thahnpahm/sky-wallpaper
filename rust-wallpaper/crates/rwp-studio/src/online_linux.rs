@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CLIENT_ID: Option<&str> = option_env!("SKY_GH_CLIENT_ID");
-const LATEST: &str = "https://api.github.com/repos/HordSky/sky-wallpaper/releases/latest";
+const LATEST: &str = "https://api.github.com/repos/thahnpahm/sky-wallpaper/releases/latest";
 const SAMPLES: &str = "https://raw.githubusercontent.com/HordSky/sky-wallpaper/main/samples.json";
 const INBOX: &str = match option_env!("SKY_INBOX_URL") {
     Some(u) => u,
@@ -150,7 +150,7 @@ pub fn check_update() -> Option<String> {
 }
 
 pub fn install_update() -> Result<(), String> {
-    crate::sys::open_url("https://github.com/HordSky/sky-wallpaper/releases/latest");
+    crate::sys::open_url("https://github.com/thahnpahm/sky-wallpaper/releases/latest");
     Ok(())
 }
 
